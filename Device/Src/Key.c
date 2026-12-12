@@ -83,6 +83,7 @@
  */
 #include "Key.h"
 #include <stddef.h>
+#include <stdint.h>
 
 #define TICK_TIME 1                                 // 每次调用的间隔时间（定时器中断周期）
 #define SHAKE_TIME (10 / TICK_TIME)                 // 消抖时间
@@ -98,6 +99,31 @@
  */
 static inline void Key_Event_Save(Key_t *Key, Key_Event_e Event){
     Key->Event = Event;
+}
+
+/**
+ * @brief 根据行列坐标计算按键在一维数组中的索引
+ * @param Key_Matrix 按键矩阵对象指针
+ * @param Row 行坐标
+ * @param Col 列坐标
+ * @return 按键在矩阵数组中的索引值
+ * @note 该函数为内联函数，采用行优先的方式将二维坐标映射到一维数组下标
+ */
+static inline uint16_t Key_Matrix_GetIndex(Key_Matrix_t *Key_Matrix, uint8_t Row, uint8_t Col){
+    return Row * Key_Matrix->Config.Cols + Col;
+}
+
+/**
+ * @brief 根据一维索引反解出行列坐标
+ * @param Key_Matrix 按键矩阵对象指针
+ * @param Index 按键在矩阵数组中的索引值
+ * @param Row_Index 输出参数，用于保存计算得到的行坐标
+ * @param Col_Index 输出参数，用于保存计算得到的列坐标
+ * @note 该函数为内联函数，是Key_Matrix_GetIndex的逆运算
+ */
+static inline void Key_Matrix_Get_Row_Col(Key_Matrix_t *Key_Matrix, uint16_t Index, uint8_t *Row_Index, uint8_t *Col_Index){
+    *Row_Index = Index / Key_Matrix->Config.Cols;
+    *Col_Index = Index % Key_Matrix->Config.Cols;
 }
 
 /**
@@ -127,7 +153,7 @@ void Key_Init(Key_t *Key, uint8_t Press_Level){
  * @note 用于配置两次按键之间的最大间隔时间，超过该时间则判定为新的按键序列
          将这个时间配置为0表示禁用连击检测
  */
-void Key_SetClickTimeout(Key_t *Key, uint16_t Timeout){
+void Key_SetClickTimeout(Key_t *Key, uint32_t Timeout){
     if(Key == NULL) return;
     Key->Click_Timeout = Timeout;
 }
@@ -138,7 +164,7 @@ void Key_SetClickTimeout(Key_t *Key, uint16_t Timeout){
  * @param Timeout 长按超时时间（单位：Tick次数）
  * @note 用于配置判定长按事件的时间阈值，超过该时间则触发长按事件
  */
-void Key_SetLongPressTimeout(Key_t *Key, uint16_t Timeout){
+void Key_SetLongPressTimeout(Key_t *Key, uint32_t Timeout){
     if(Key == NULL) return;
     Key->Long_Press_Timeout = Timeout;
 }
@@ -150,7 +176,7 @@ void Key_SetLongPressTimeout(Key_t *Key, uint16_t Timeout){
  * @note 用于配置长按状态下重复触发事件的间隔时间，超过该时间则再次触发长按事件
          将这个时间配置为0表示禁用长按重复触发
  */
-void Key_SetLongPressRepeatTimeout(Key_t *Key, uint16_t Timeout){
+void Key_SetLongPressRepeatTimeout(Key_t *Key, uint32_t Timeout){
     if(Key == NULL) return;
     Key->Long_Press_Repeat_Timeout = Timeout;
 }
@@ -287,4 +313,155 @@ void Key_Trigger_Event(Key_t *Key){
     Key_Event_e Event = Key->Event;
     Key->Event = KEY_EVENT_NONE;
     Key->Key_EventCallback(Key, Event);
+}
+
+/**
+ * @brief 初始化按键矩阵对象
+ * @param Key_Matrix 按键矩阵对象指针
+ * @param Config 按键矩阵配置指针，包含行列数及读写回调函数
+ * @param Key 按键对象数组指针，用于存放矩阵中每个按键的状态
+ * @note 根据配置中的行列数计算按键总数，并对每个按键调用Key_Init进行初始化
+ */
+void Key_Matrix_Init(Key_Matrix_t *Key_Matrix, Key_Matrix_Config_t *Config, Key_t *Key){
+    if(Key_Matrix == NULL || Config == NULL) return;
+    if(Config->Rows == 0 || Config->Cols == 0) return;
+
+    Key_Matrix->Config = *Config;
+    Key_Matrix->Key_Matrix = Key;
+
+    uint16_t N = Config->Rows * Config->Cols;
+
+    for(uint16_t i = 0; i < N; i++){
+        Key_Init(&Key_Matrix->Key_Matrix[i], Config->Press_Level);
+    }
+}
+
+/**
+ * @brief 设置矩阵中指定按键的连击超时时间
+ * @param Key_Matrix 按键矩阵对象指针
+ * @param Row 按键行坐标
+ * @param Col 按键列坐标
+ * @param Timeout 连击超时时间（单位：Tick次数）
+ * @note 根据行列坐标定位到对应按键，并调用Key_SetClickTimeout设置其连击超时时间
+ */
+void Key_Matrix_SetClickTimeout(Key_Matrix_t *Key_Matrix, uint8_t Row, uint8_t Col,uint32_t Timeout){
+    if(Key_Matrix == NULL || Key_Matrix->Key_Matrix == NULL) return;
+
+    uint16_t Index = Key_Matrix_GetIndex(Key_Matrix, Row, Col);
+    Key_SetClickTimeout(&Key_Matrix->Key_Matrix[Index], Timeout);
+}
+
+/**
+ * @brief 设置矩阵中指定按键的长按超时时间
+ * @param Key_Matrix 按键矩阵对象指针
+ * @param Row 按键行坐标
+ * @param Col 按键列坐标
+ * @param Timeout 长按超时时间（单位：Tick次数）
+ * @note 根据行列坐标定位到对应按键，并调用Key_SetLongPressTimeout设置其长按超时时间
+ */
+void Key_Matrix_SetLongPressTimeout(Key_Matrix_t *Key_Matrix, uint8_t Row, uint8_t Col,uint32_t Timeout){
+    if(Key_Matrix == NULL || Key_Matrix->Key_Matrix == NULL) return;
+
+    uint16_t Index = Key_Matrix_GetIndex(Key_Matrix, Row, Col);
+    Key_SetLongPressTimeout(&Key_Matrix->Key_Matrix[Index], Timeout);
+}
+
+/**
+ * @brief 设置矩阵中指定按键的长按重复触发间隔时间
+ * @param Key_Matrix 按键矩阵对象指针
+ * @param Row 按键行坐标
+ * @param Col 按键列坐标
+ * @param Timeout 长按重复触发间隔时间（单位：Tick次数）
+ * @note 根据行列坐标定位到对应按键，并调用Key_SetLongPressRepeatTimeout设置其长按重复触发间隔
+ */
+void Key_Matrix_SetLongPressRepeatTimeout(Key_Matrix_t *Key_Matrix, uint8_t Row, uint8_t Col,uint32_t Timeout){
+    if(Key_Matrix == NULL || Key_Matrix->Key_Matrix == NULL) return;
+
+    uint16_t Index = Key_Matrix_GetIndex(Key_Matrix, Row, Col);
+    Key_SetLongPressRepeatTimeout(&Key_Matrix->Key_Matrix[Index], Timeout);
+}
+
+/**
+ * @brief 设置矩阵中指定按键的事件回调函数
+ * @param Key_Matrix 按键矩阵对象指针
+ * @param Row 按键行坐标
+ * @param Col 按键列坐标
+ * @param Callback 按键事件回调函数指针
+ * @note 根据行列坐标定位到对应按键，并调用Key_SetEventCallback注册其事件回调函数
+ */
+void Key_Matrix_SetEventCallback(Key_Matrix_t *Key_Matrix, uint8_t Row, uint8_t Col, void (*Callback)(Key_t *Key, Key_Event_e Event)){
+    if(Key_Matrix == NULL || Key_Matrix->Key_Matrix == NULL) return;
+
+    uint16_t Index = Key_Matrix_GetIndex(Key_Matrix, Row, Col);
+    Key_SetEventCallback(&Key_Matrix->Key_Matrix[Index], Callback);
+}
+
+/**
+ * @brief 为矩阵中所有按键设置相同的事件回调函数
+ * @param Key_Matrix 按键矩阵对象指针
+ * @param Callback 按键事件回调函数指针
+ * @note 遍历矩阵中的所有按键，为每个按键统一注册相同的事件回调函数
+ */
+void Key_Matrix_All_SetEventCallback(Key_Matrix_t *Key_Matrix, void (*Callback)(Key_t *Key, Key_Event_e Event)){
+    if(Key_Matrix == NULL || Key_Matrix->Key_Matrix == NULL) return;
+
+    uint16_t N = Key_Matrix->Config.Rows * Key_Matrix->Config.Cols;
+    for(uint16_t i = 0; i < N; i++){
+        Key_SetEventCallback(&Key_Matrix->Key_Matrix[i], Callback);
+    }
+}
+
+/**
+ * @brief 按键矩阵状态机处理函数（需在定时器中断中周期性调用）
+ * @param Key_Matrix 按键矩阵对象指针
+ * @note 通过行列扫描的方式逐列（或逐行）驱动并读取按键电平，调用Key_Tick更新每个按键状态。
+ *       扫描方向由USE_ROW_READ_PIN宏决定：
+ *       - 为1时按列扫描、逐行读取
+ *       - 为0时按行扫描、逐列读取
+ */
+void Key_Matrix_Tick(Key_Matrix_t *Key_Matrix){
+    if(Key_Matrix == NULL || Key_Matrix->Key_Matrix == NULL) return;
+
+    uint8_t Idle_Level = !Key_Matrix->Config.Press_Level;
+#if USE_ROW_READ_PIN
+    for(uint8_t Col=0; Col<Key_Matrix->Config.Cols; Col++){
+        Key_Matrix->Config.Col_Write(Col, Idle_Level);
+    }
+    for(uint8_t Col=0; Col<Key_Matrix->Config.Cols; Col++){
+        Key_Matrix->Config.Col_Write(Col, !Idle_Level);
+        for(uint8_t Row=0; Row<Key_Matrix->Config.Rows; Row++){
+            uint8_t level = Key_Matrix->Config.Row_Read(Row);
+            uint16_t Index = Key_Matrix_GetIndex(Key_Matrix, Row, Col);
+            Key_Tick(&Key_Matrix->Key_Matrix[Index], level);
+        }
+        Key_Matrix->Config.Col_Write(Col, Idle_Level);
+    }
+#else
+    for(uint8_t Row=0; Row<Key_Matrix->Config.Rows; Row++){
+        Key_Matrix->Config.Row_Write(Row, Idle_Level);
+    }
+    for(uint8_t Row=0; Row<Key_Matrix->Config.Rows; Row++){
+        Key_Matrix->Config.Row_Write(Row, !Idle_Level);
+        for(uint8_t Col=0; Col<Key_Matrix->Config.Cols; Col++){
+            uint8_t level = Key_Matrix->Config.Col_Read(Col);
+            uint16_t Index = Key_Matrix_GetIndex(Key_Matrix, Row, Col);
+            Key_Tick(&Key_Matrix->Key_Matrix[Index], level);
+        }
+        Key_Matrix->Config.Row_Write(Row, Idle_Level);
+    }
+#endif
+}
+
+/**
+ * @brief 触发矩阵中所有按键的事件回调
+ * @param Key_Matrix 按键矩阵对象指针
+ * @note 遍历矩阵中的所有按键，调用Key_Trigger_Event触发各按键已注册的事件回调函数
+ */
+void Key_Matrix_Trigger_Event(Key_Matrix_t *Key_Matrix){
+    if(Key_Matrix == NULL || Key_Matrix->Key_Matrix == NULL) return;
+
+    uint16_t N = Key_Matrix->Config.Rows * Key_Matrix->Config.Cols;
+    for(uint16_t i = 0; i < N; i++){
+        Key_Trigger_Event(&Key_Matrix->Key_Matrix[i]);
+    }
 }
